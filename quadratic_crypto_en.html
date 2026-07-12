@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Quadratic Crypto System</title>
+<style>
+  body { background: #050705; color: #39ff6a; font-family: monospace; padding: 20px; max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 1.3em; }
+  h2 { color: #7dffb0; border-bottom: 1px dashed #1f9e42; padding-bottom: 4px; margin-top: 40px; }
+  .console { border: 1px solid #1f9e42; padding: 15px; background: #000; min-height: 120px; max-height: 320px; overflow-y: auto; margin-bottom: 10px; }
+  input, textarea { background: transparent; border: 1px solid #39ff6a; color: #39ff6a; padding: 5px; font-family: inherit; }
+  button { background: #1f9e42; color: #000; border: none; padding: 5px 10px; cursor: pointer; font-family: inherit; font-weight: bold; margin: 2px; }
+  button.danger { background: #ff4d4d; }
+  button.preset { background: #222; color: #39ff6a; border: 1px solid #1f9e42; }
+  .log { margin-bottom: 4px; font-size: 0.92em; }
+  .system { color: #ffcf4d; }
+  .crack { color: #ff8080; }
+  .win { color: #7dffb0; font-weight: bold; }
+  label { display: inline-block; min-width: 130px; }
+  .row { margin: 6px 0; }
+  .note { color: #6a8c76; font-size: 0.85em; }
+  fieldset { border: 1px solid #1f9e42; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+
+<h1>🔒 Quadratic Crypto (a world where quadratics can't be solved) — v2</h1>
+<p class="note">Under the hood this is a toy RSA. n = α×β is treated as "the product of an unsolvable quadratic equation's roots" — as long as n can't be factored (i.e. the equation can't be solved), the message stays locked.</p>
+
+<h2>① Key Generation (you = the legitimate user)</h2>
+<div class="console" id="logBox1"></div>
+<div class="row">
+  <label>Secret root α:</label><input type="text" id="keyA" value="7">
+  <label>Secret root β:</label><input type="text" id="keyB" value="13">
+</div>
+<div class="row">
+  <button onclick="generateKeyPair()">🔑 Generate public key</button>
+  <button class="preset" onclick="setPreset(7,13)">Small (cracked instantly)</button>
+  <button class="preset" onclick="setPreset(1009,1013)">Medium (a few seconds)</button>
+  <button class="preset" onclick="setPreset(15485863,15485867)">Large (you'll actually wait)</button>
+</div>
+<p class="note">Prime α, β work best (this is real RSA math). The more digits, the harder the cracking challenge below.</p>
+
+<h2>② Encryption (another user locks a message using only the public n, e)</h2>
+<div class="console" id="logBox2"></div>
+<div class="row">
+  <label>Public key n:</label><input type="text" id="encN" size="30">
+  <label>Public key e:</label><input type="text" id="encE" size="10">
+</div>
+<div class="row">
+  <label>Message:</label><input type="text" id="encMsg" size="30" value="hello">
+  <button onclick="encryptMessage()">🔐 Encrypt</button>
+</div>
+
+<h2>③ Decryption (legitimate user — knows α, β, so it's instant)</h2>
+<div class="console" id="logBox3"></div>
+<div class="row">
+  <label>Ciphertext:</label><input type="text" id="decCipher" size="50">
+</div>
+<div class="row">
+  <label>Secret root α:</label><input type="text" id="decA">
+  <label>Secret root β:</label><input type="text" id="decB">
+  <button onclick="decryptMessage()">🔓 Decrypt</button>
+</div>
+
+<h2>④ Hacking Challenge (attacker — only knows n, e, and the ciphertext)</h2>
+<div class="console" id="logBox4"></div>
+<div class="row">
+  <label>Public key n:</label><input type="text" id="crackN" size="30">
+  <label>Public key e:</label><input type="text" id="crackE" size="10">
+</div>
+<div class="row">
+  <label>Ciphertext:</label><input type="text" id="crackCipher" size="50">
+</div>
+<div class="row">
+  <button onclick="startCrack()">🕵️ Brute-force the equation (= factor n)</button>
+  <button class="danger" onclick="crackAbort=true">⛔ Abort</button>
+</div>
+
+<script>
+  const boxes = {
+    1: document.getElementById('logBox1'),
+    2: document.getElementById('logBox2'),
+    3: document.getElementById('logBox3'),
+    4: document.getElementById('logBox4'),
+  };
+  function printLog(boxId, text, className = '') {
+    const div = document.createElement('div');
+    div.className = 'log ' + className;
+    div.textContent = text;
+    boxes[boxId].appendChild(div);
+    boxes[boxId].scrollTop = boxes[boxId].scrollHeight;
+  }
+
+  // ---------- Number theory helpers (BigInt) ----------
+  function gcd(a, b) { while (b) { [a, b] = [b, a % b]; } return a; }
+
+  function modPow(base, exp, mod) {
+    base %= mod;
+    if (base < 0n) base += mod;
+    let result = 1n;
+    while (exp > 0n) {
+      if (exp & 1n) result = (result * base) % mod;
+      exp >>= 1n;
+      base = (base * base) % mod;
+    }
+    return result;
+  }
+
+  function modInverse(e, phi) {
+    let [old_r, r] = [e, phi];
+    let [old_s, s] = [1n, 0n];
+    while (r !== 0n) {
+      const q = old_r / r;
+      [old_r, r] = [r, old_r - q * r];
+      [old_s, s] = [s, old_s - q * s];
+    }
+    let result = old_s % phi;
+    if (result < 0n) result += phi;
+    return result;
+  }
+
+  function pickE(phi) {
+    let e = 3n;
+    while (gcd(e, phi) !== 1n) e += 2n;
+    return e;
+  }
+
+  function bigSqrt(n) {
+    if (n < 2n) return n;
+    let x0 = n, x1 = (x0 + 1n) >> 1n;
+    while (x1 < x0) { x0 = x1; x1 = (x0 + n / x0) >> 1n; }
+    return x0;
+  }
+
+  // ---------- ① Key generation ----------
+  let currentKeys = null;
+
+  function setPreset(a, b) {
+    document.getElementById('keyA').value = a;
+    document.getElementById('keyB').value = b;
+  }
+
+  function generateKeyPair() {
+    let alpha, beta;
+    try {
+      alpha = BigInt(document.getElementById('keyA').value.trim());
+      beta = BigInt(document.getElementById('keyB').value.trim());
+    } catch (e) {
+      printLog(1, '[!] Please enter valid integers.', 'system');
+      return;
+    }
+    if (alpha < 2n || beta < 2n) {
+      printLog(1, '[!] α and β must both be 2 or greater.', 'system');
+      return;
+    }
+
+    const b = -(alpha + beta);
+    const n = alpha * beta;
+    const phi = (alpha - 1n) * (beta - 1n);
+    const e = pickE(phi);
+    const d = modInverse(e, phi);
+
+    currentKeys = { alpha, beta, n, e, d, phi };
+
+    printLog(1, `[+] Secret key (your roots only): α=${alpha}, β=${beta}`);
+    printLog(1, `[+] Public quadratic: x^2 + (${b})x + ${n} = 0  ← solve this and you've cracked it`);
+    printLog(1, `[+] Under the hood, toy RSA: n=${n}, e=${e} are public. φ(n)=${phi}, d=${d} stay secret.`, 'system');
+
+    // Auto-fill the other sections
+    document.getElementById('encN').value = n.toString();
+    document.getElementById('encE').value = e.toString();
+    document.getElementById('decA').value = alpha.toString();
+    document.getElementById('decB').value = beta.toString();
+    document.getElementById('crackN').value = n.toString();
+    document.getElementById('crackE').value = e.toString();
+  }
+
+  // ---------- ② Encryption ----------
+  function encryptMessage() {
+    let n, e;
+    try {
+      n = BigInt(document.getElementById('encN').value.trim());
+      e = BigInt(document.getElementById('encE').value.trim());
+    } catch (err) {
+      printLog(2, '[!] n and e are invalid.', 'system');
+      return;
+    }
+    const msg = document.getElementById('encMsg').value;
+    if (!msg) { printLog(2, '[!] Please enter a message.', 'system'); return; }
+
+    const blocks = [];
+    for (const ch of msg) {
+      const code = BigInt(ch.codePointAt(0));
+      if (code >= n) {
+        printLog(2, `[!] n(${n}) is too small to encrypt the character "${ch}" (code ${code}). Regenerate a key with larger α, β.`, 'system');
+        return;
+      }
+      blocks.push(modPow(code, e, n));
+    }
+    const cipherStr = blocks.join(',');
+    printLog(2, `[+] Plaintext: "${msg}"`);
+    printLog(2, `[+] Ciphertext (safe to publish... in theory): ${cipherStr}`, 'system');
+    document.getElementById('decCipher').value = cipherStr;
+    document.getElementById('crackCipher').value = cipherStr;
+  }
+
+  // ---------- ③ Decryption (legitimate user) ----------
+  function decryptMessage() {
+    let alpha, beta;
+    try {
+      alpha = BigInt(document.getElementById('decA').value.trim());
+      beta = BigInt(document.getElementById('decB').value.trim());
+    } catch (err) {
+      printLog(3, '[!] α, β are invalid.', 'system');
+      return;
+    }
+    const cipherStr = document.getElementById('decCipher').value.trim();
+    if (!cipherStr) { printLog(3, '[!] No ciphertext provided.', 'system'); return; }
+
+    const n = alpha * beta;
+    const phi = (alpha - 1n) * (beta - 1n);
+    let e;
+    try {
+      e = currentKeys && currentKeys.n === n ? currentKeys.e : pickE(phi);
+    } catch (err) {
+      printLog(3, '[!] Failed to recompute e.', 'system');
+      return;
+    }
+    const d = modInverse(e, phi);
+
+    try {
+      const codes = cipherStr.split(',').map(s => Number(modPow(BigInt(s.trim()), d, n)));
+      const text = codes.map(c => String.fromCodePoint(c)).join('');
+      printLog(3, `[+] Knowing α, β makes this instant. d=${d}`);
+      printLog(3, `[+] Decrypted: "${text}"`, 'win');
+    } catch (err) {
+      printLog(3, '[!] Decryption failed. Check α, β, and the ciphertext.', 'system');
+    }
+  }
+
+  // ---------- ④ Hacking challenge (brute-force factoring) ----------
+  let crackAbort = false;
+
+  async function startCrack() {
+    crackAbort = false;
+    let n, e, cipherBlocks;
+    try {
+      n = BigInt(document.getElementById('crackN').value.trim());
+      e = BigInt(document.getElementById('crackE').value.trim());
+      cipherBlocks = document.getElementById('crackCipher').value.trim()
+        .split(',').map(s => BigInt(s.trim()));
+    } catch (err) {
+      printLog(4, '[!] n, e, or the ciphertext is invalid.', 'system');
+      return;
+    }
+
+    printLog(4, `[attacker] Only public info obtained: n=${n}, e=${e}`, 'crack');
+    printLog(4, `[attacker] Don't know the roots (α,β) of x^2 + bx + ${n} = 0 → brute-force factoring n`, 'crack');
+
+    const limit = bigSqrt(n) + 1n;
+    const startTime = performance.now();
+    let checked = 0n;
+    let i = 2n;
+    const chunkSize = 20000n;
+
+    function tick() {
+      if (crackAbort) {
+        printLog(4, '[!] Cracking aborted by user.', 'system');
+        return;
+      }
+      let count = 0n;
+      while (i <= limit && count < chunkSize) {
+        if (n % i === 0n) {
+          const alpha = i, beta = n / i;
+          const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
+          printLog(4, `[!!!] Found the roots: α=${alpha}, β=${beta} (${elapsed}s, ~${(checked + count).toLocaleString()} tries)`, 'win');
+          finishCrack(alpha, beta, e, n, cipherBlocks);
+          return;
+        }
+        i += (i === 2n) ? 1n : 2n;
+        count++;
+      }
+      checked += count;
+      if (i > limit) {
+        printLog(4, `[×] Ran past the search limit (n is prime, or unexpected input)`, 'system');
+        return;
+      }
+      const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
+      printLog(4, `... trying candidate=${i.toLocaleString()} / limit=${limit.toLocaleString()} (${elapsed}s elapsed / ${checked.toLocaleString()} tried)`, 'crack');
+      setTimeout(tick, 0);
+    }
+    tick();
+  }
+
+  function finishCrack(alpha, beta, e, n, cipherBlocks) {
+    const phi = (alpha - 1n) * (beta - 1n);
+    const d = modInverse(e, phi);
+    printLog(4, `[+] Computed φ(n)=${phi} → recovered private exponent d=${d}`);
+    try {
+      const codes = cipherBlocks.map(c => Number(modPow(c, d, n)));
+      const text = codes.map(c => String.fromCodePoint(c)).join('');
+      printLog(4, `[cracked] Decrypted: "${text}"`, 'win');
+    } catch (err) {
+      printLog(4, '[!] Recovered d, but decryption failed (ciphertext may be from a different key).', 'system');
+    }
+  }
+</script>
+</body>
+</html>
